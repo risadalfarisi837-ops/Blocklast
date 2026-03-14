@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Block Blast Final Edition</title>
+    <style>
+        * { box-sizing: border-box; touch-action: none; -webkit-user-select: none; }
+        body { 
+            text-align: center; font-family: 'Arial Rounded MT Bold', sans-serif; 
+            background: #0f172a; color: white; margin: 0; padding: 0; 
+            overflow: hidden; display: flex; flex-direction: column; 
+            align-items: center; height: 100vh;
+        }
+        .top-bar { width: 100%; max-width: 400px; display: flex; justify-content: space-between; padding: 15px 25px; align-items: center; }
+        .score-main { font-size: 80px; font-weight: bold; margin: 5px 0; text-shadow: 0 4px 10px rgba(0,0,0,0.5); transition: transform 0.1s; }
+        #container { position: relative; width: 100%; flex-grow: 1; display: flex; flex-direction: column; align-items: center; }
+        canvas { background: #1e293b; border-radius: 12px; border: 4px solid #334155; transition: filter 1s ease; }
+        
+        /* Animasi Game Over */
+        #game-over {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(15, 23, 42, 0.92); display: none; 
+            flex-direction: column; align-items: center; justify-content: center; z-index: 1000; 
+            backdrop-filter: blur(8px); animation: fadeIn 0.5s forwards;
+        }
+        @keyframes fadeIn { from { opacity: 0; } to { opacity: 1; } }
+
+        #go-title { 
+            font-size: 45px; color: #FF2E63; margin-bottom: 10px;
+            text-shadow: 0 0 20px rgba(255, 46, 99, 0.5);
+            animation: pulseText 1.5s infinite alternate;
+        }
+        @keyframes pulseText { from { transform: scale(1); } to { transform: scale(1.1); } }
+
+        .btn-retry { 
+            margin-top: 30px; width: 90px; height: 90px; background: #08FFC8; 
+            border: none; border-radius: 50%; font-size: 45px; color: #0f172a;
+            box-shadow: 0 8px 0 #05b38d; cursor: pointer; transition: 0.2s;
+            animation: bounce 2s infinite;
+        }
+        @keyframes bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-10px); } }
+        .btn-retry:active { transform: translateY(4px); box-shadow: 0 4px 0 #05b38d; }
+
+        .float-text {
+            position: absolute; pointer-events: none; font-weight: bold;
+            text-shadow: 0 0 10px rgba(0,0,0,0.5); animation: floatUp 0.8s ease-out forwards;
+        }
+        @keyframes floatUp {
+            0% { transform: translateY(0) scale(0.5); opacity: 0; }
+            20% { opacity: 1; transform: translateY(-20px) scale(1.2); }
+            100% { transform: translateY(-80px) scale(1); opacity: 0; }
+        }
+    </style>
+</head>
+<body>
+
+    <div id="game-over">
+        <div id="go-icon" style="font-size: 80px;">💀</div>
+        <h2 id="go-title">GAME OVER</h2>
+        <div style="font-size: 20px; opacity: 0.7;">SKOR KAMU:</div>
+        <div id="final-score" style="font-size: 90px; font-weight: bold; color: #fbbf24;">0</div>
+        <button class="btn-retry" onclick="resetGame()">▶</button>
+    </div>
+
+    <div class="top-bar">
+        <div style="font-size: 24px;">👑 <span id="high-score">0</span></div>
+        <div style="font-size: 24px; opacity: 0.5; cursor:pointer;" onclick="location.reload();">🔄</div>
+    </div>
+
+    <h1 class="score-main" id="score">0</h1>
+
+    <div id="container">
+        <canvas id="gameCanvas"></canvas>
+    </div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const container = document.getElementById('container');
+    
+    // --- AUDIO SYSTEM ---
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(type) {
+        if(audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.connect(gain); gain.connect(audioCtx.destination);
+        
+        if(type === 'place') {
+            osc.frequency.setValueAtTime(400, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(150, audioCtx.currentTime + 0.1);
+            gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.1);
+        } else if(type === 'blast') {
+            osc.type = 'square'; osc.frequency.setValueAtTime(150, audioCtx.currentTime);
+            osc.frequency.exponentialRampToValueAtTime(600, audioCtx.currentTime + 0.2);
+            gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.2);
+        } else if(type === 'gameover') {
+            osc.type = 'sawtooth'; osc.frequency.setValueAtTime(200, audioCtx.currentTime);
+            osc.frequency.linearRampToValueAtTime(50, audioCtx.currentTime + 0.8);
+            gain.gain.setValueAtTime(0.2, audioCtx.currentTime);
+            gain.gain.linearRampToValueAtTime(0.01, audioCtx.currentTime + 0.8);
+            osc.start(); osc.stop(audioCtx.currentTime + 0.8);
+        }
+    }
+
+    const GRID_SIZE = 8;
+    const COLORS = ["#FF2E63", "#FFD700", "#08FFC8", "#2196F3", "#A06EE1", "#FF5E78"];
+    
+    let grid = Array(GRID_SIZE).fill().map(() => Array(GRID_SIZE).fill(0));
+    let shapes = [], particles = [];
+    let score = 0, displayedScore = 0, combo = 0, shakeTime = 0;
+    let dragItem = null, isGameOver = false, CELL_SIZE, OFFSET_X, OFFSET_Y;
+
+    let highScore = localStorage.getItem('blockBlast_highScore') || 0;
+    document.getElementById('high-score').innerText = highScore;
+
+    function init() {
+        const size = Math.min(window.innerWidth - 40, window.innerHeight * 0.55);
+        canvas.width = size; canvas.height = size * 1.45;
+        CELL_SIZE = (canvas.width * 0.96) / GRID_SIZE;
+        OFFSET_X = (canvas.width - (CELL_SIZE * GRID_SIZE)) / 2;
+        OFFSET_Y = 12;
+        spawnShapes();
+    }
+
+    function createFloatingText(x, y, text, color, size = "30px") {
+        const div = document.createElement('div');
+        div.className = 'float-text';
+        div.style.left = x + 'px'; div.style.top = y + 'px';
+        div.style.color = color; div.style.fontSize = size;
+        div.innerText = text; container.appendChild(div);
+        setTimeout(() => div.remove(), 800);
+    }
+
+    function drawBlock(x, y, size, color, alpha = 1) {
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = isGameOver ? "#475569" : color;
+        ctx.beginPath();
+        ctx.roundRect(x + 1, y + 1, size - 2, size - 2, 6);
+        ctx.fill();
+        ctx.fillStyle = "rgba(255,255,255,0.25)";
+        ctx.beginPath();
+        ctx.roundRect(x + 4, y + 4, size - 8, size / 3, 3);
+        ctx.fill();
+        ctx.restore();
+    }
+
+    function spawnShapes() {
+        shapes = [];
+        const types = [
+            [[1]], [[1,1]], [[1,1,1]], [[1,1,1,1]], [[1,1],[1,1]], 
+            [[1,1,1],[1,1,1],[1,1,1]], [[1,1,1],[0,1,0]],
+            [[1,0],[1,0],[1,1]], [[0,1],[0,1],[1,1]], [[1,1,0],[0,1,1]]
+        ];
+        for(let i=0; i<3; i++) {
+            let t = types[Math.floor(Math.random() * types.length)];
+            let c = COLORS[Math.floor(Math.random() * COLORS.length)];
+            let area = canvas.width / 3;
+            let sW = t[0].length * (CELL_SIZE * 0.5);
+            shapes.push({
+                type: t, color: c,
+                x: area * i + (area/2) - (sW/2),
+                y: canvas.height - (CELL_SIZE * 2.8),
+                origX: area * i + (area/2) - (sW/2),
+                origY: canvas.height - (CELL_SIZE * 2.8),
+                scale: 0.5
+            });
+        }
+        checkGameOver();
+    }
+
+    function createExplosion(x, y, color, isRainbow = false) {
+        for(let i=0; i<12; i++) {
+            particles.push({
+                x: x + CELL_SIZE/2, y: y + CELL_SIZE/2,
+                vx: (Math.random()-0.5)*20, vy: (Math.random()-0.5)*20,
+                life: 1.0, color: color, isRainbow: isRainbow,
+                size: Math.random()*6 + 3, grav: 0.5
+            });
+        }
+    }
+
+    function checkClear() {
+        let rTC = [], cTC = [];
+        for(let i=0; i<GRID_SIZE; i++) {
+            if(grid[i].every(c => c !== 0)) rTC.push(i);
+            let colFull = true;
+            for(let j=0; j<GRID_SIZE; j++) if(grid[j][i] === 0) colFull = false;
+            if(colFull) cTC.push(i);
+        }
+
+        if(rTC.length + cTC.length > 0) {
+            combo++; shakeTime = 20; playSound('blast');
+            score += (rTC.length + cTC.length) * 150 + (combo * 50);
+            createFloatingText(canvas.width/2 - 50, canvas.height/3, combo > 1 ? `COMBO x${combo}` : "MANTAP!", "#fbbf24", "45px");
+
+            rTC.forEach(r => {
+                for(let c=0; c<GRID_SIZE; c++) {
+                    createExplosion(OFFSET_X+c*CELL_SIZE, OFFSET_Y+r*CELL_SIZE, grid[r][c], true);
+                    grid[r][c] = 0;
+                }
+            });
+            cTC.forEach(c => {
+                for(let r=0; r<GRID_SIZE; r++) {
+                    if(grid[r][c]) {
+                        createExplosion(OFFSET_X+c*CELL_SIZE, OFFSET_Y+r*CELL_SIZE, grid[r][c], true);
+                        grid[r][c] = 0;
+                    }
+                }
+            });
+        } else { combo = 0; }
+    }
+
+    function checkGameOver() {
+        let possible = shapes.some(s => {
+            for(let r=0; r <= GRID_SIZE - s.type.length; r++) {
+                for(let c=0; c <= GRID_SIZE - s.type[0].length; c++) {
+                    let can = true;
+                    for(let i=0; i<s.type.length; i++) {
+                        for(let j=0; j<s.type[0].length; j++) {
+                            if(s.type[i][j] && grid[r+i][c+j] !== 0) can = false;
+                        }
+                    }
+                    if(can) return true;
+                }
+            }
+            return false;
+        });
+
+        if(!possible && shapes.length > 0) {
+            isGameOver = true;
+            playSound('gameover');
+            canvas.style.filter = "grayscale(1) brightness(0.5)";
+            if(score > highScore) localStorage.setItem('blockBlast_highScore', score);
+            
+            setTimeout(() => {
+                document.getElementById('game-over').style.display = 'flex';
+                // Animasi angka skor akhir
+                let fs = 0;
+                let interval = setInterval(() => {
+                    if(fs < score) {
+                        fs += Math.ceil(score/20);
+                        if(fs > score) fs = score;
+                        document.getElementById('final-score').innerText = fs;
+                    } else { clearInterval(interval); }
+                }, 30);
+            }, 800);
+        }
+    }
+
+    function resetGame() {
+        grid = Array(GRID_SIZE).fill().map(() => Array(GRID_SIZE).fill(0));
+        score = 0; displayedScore = 0; combo = 0; isGameOver = false;
+        canvas.style.filter = "none";
+        document.getElementById('game-over').style.display = 'none';
+        document.getElementById('score').innerText = "0";
+        spawnShapes();
+    }
+
+    function draw() {
+        ctx.save();
+        if(shakeTime > 0) {
+            ctx.translate(Math.random()*shakeTime - shakeTime/2, Math.random()*shakeTime - shakeTime/2);
+            shakeTime--;
+        }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        
+        for(let r=0; r<GRID_SIZE; r++) {
+            for(let c=0; c<GRID_SIZE; c++) {
+                if(grid[r][c]) drawBlock(OFFSET_X+c*CELL_SIZE, OFFSET_Y+r*CELL_SIZE, CELL_SIZE, grid[r][c]);
+                else {
+                    ctx.fillStyle = "rgba(255,255,255,0.03)";
+                    ctx.beginPath(); ctx.roundRect(OFFSET_X+c*CELL_SIZE+2, OFFSET_Y+r*CELL_SIZE+2, CELL_SIZE-4, CELL_SIZE-4, 8); ctx.fill();
+                }
+            }
+        }
+
+        if(displayedScore < score) {
+            displayedScore += Math.ceil((score - displayedScore)/10);
+            document.getElementById('score').innerText = displayedScore;
+        }
+
+        particles.forEach((p, i) => {
+            ctx.globalAlpha = p.life;
+            ctx.fillStyle = p.isRainbow ? `hsl(${(Date.now()/5)%360}, 100%, 60%)` : p.color;
+            ctx.beginPath(); ctx.arc(p.x, p.y, p.size * p.life, 0, Math.PI*2); ctx.fill();
+            p.x += p.vx; p.y += p.vy; p.vy += p.grav; p.life -= 0.03;
+            if(p.life <= 0) particles.splice(i, 1);
+        });
+
+        if(dragItem && !isGameOver) {
+            let c = Math.round((dragItem.x - OFFSET_X) / CELL_SIZE);
+            let r = Math.round((dragItem.y - OFFSET_Y) / CELL_SIZE);
+            if(r >= 0 && c >= 0 && r + dragItem.type.length <= GRID_SIZE && c + dragItem.type[0].length <= GRID_SIZE) {
+                dragItem.type.forEach((row, i) => row.forEach((v, j) => {
+                    if(v) drawBlock(OFFSET_X+(c+j)*CELL_SIZE, OFFSET_Y+(r+i)*CELL_SIZE, CELL_SIZE, dragItem.color, 0.2);
+                }));
+            }
+        }
+
+        shapes.forEach(s => {
+            let sz = CELL_SIZE * s.scale;
+            s.type.forEach((row, i) => row.forEach((v, j) => {
+                if(v) drawBlock(s.x + j*sz, s.y + i*sz, sz, s.color);
+            }));
+        });
+
+        ctx.restore();
+        requestAnimationFrame(draw);
+    }
+
+    function handleStart(ex, ey) {
+        if(isGameOver) return;
+        const rect = canvas.getBoundingClientRect();
+        const tx = (ex - rect.left) * (canvas.width / rect.width);
+        const ty = (ey - rect.top) * (canvas.height / rect.height);
+        shapes.forEach(s => {
+            let w = s.type[0].length * (CELL_SIZE * s.scale);
+            let h = s.type.length * (CELL_SIZE * s.scale);
+            if(tx > s.x - 20 && tx < s.x + w + 20 && ty > s.y - 20 && ty < s.y + h + 20) {
+                dragItem = s; s.scale = 1.0;
+            }
+        });
+    }
+
+    function handleMove(ex, ey) {
+        if(!dragItem) return;
+        const rect = canvas.getBoundingClientRect();
+        dragItem.x = (ex - rect.left) * (canvas.width / rect.width) - (dragItem.type[0].length * CELL_SIZE)/2;
+        dragItem.y = (ey - rect.top) * (canvas.height / rect.height) - (dragItem.type.length * CELL_SIZE) - 100;
+    }
+
+    function handleEnd() {
+        if(!dragItem) return;
+        let c = Math.round((dragItem.x - OFFSET_X) / CELL_SIZE);
+        let r = Math.round((dragItem.y - OFFSET_Y) / CELL_SIZE);
+        let can = true;
+        if(r < 0 || c < 0 || r + dragItem.type.length > GRID_SIZE || c + dragItem.type[0].length > GRID_SIZE) can = false;
+        else {
+            for(let i=0; i<dragItem.type.length; i++) {
+                for(let j=0; j<dragItem.type[0].length; j++) {
+                    if(dragItem.type[i][j] && grid[r+i][c+j] !== 0) can = false;
+                }
+            }
+        }
+
+        if(can) {
+            playSound('place');
+            dragItem.type.forEach((row, i) => row.forEach((v, j) => { 
+                if(v) { grid[r+i][c+j] = dragItem.color; createExplosion(OFFSET_X+(c+j)*CELL_SIZE, OFFSET_Y+(r+i)*CELL_SIZE, "#FFF"); } 
+            }));
+            score += 10;
+            shapes = shapes.filter(s => s !== dragItem);
+            checkClear(); if(shapes.length === 0) spawnShapes(); else checkGameOver();
+        } else {
+            dragItem.x = dragItem.origX; dragItem.y = dragItem.origY; dragItem.scale = 0.5;
+        }
+        dragItem = null;
+    }
+
+    canvas.addEventListener('touchstart', e => { e.preventDefault(); handleStart(e.touches[0].clientX, e.touches[0].clientY); }, {passive: false});
+    canvas.addEventListener('touchmove', e => { e.preventDefault(); handleMove(e.touches[0].clientX, e.touches[0].clientY); }, {passive: false});
+    canvas.addEventListener('touchend', handleEnd);
+    canvas.addEventListener('mousedown', e => handleStart(e.clientX, e.clientY));
+    window.addEventListener('mousemove', e => handleMove(e.clientX, e.clientY));
+    window.addEventListener('mouseup', handleEnd);
+
+    init(); draw();
+</script>
+</body>
+</html>
